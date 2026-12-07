@@ -1,0 +1,28 @@
+project:
+  type: website
+  output-dir: docs
+  render:
+    - indexpage.qmd
+    - proposal_REV.qmd
+    - write-up.qmd
+
+
+execute:
+  freeze: auto
+
+website:
+  title: "Victims of Reported Crime in Los Angeles"
+  navbar:
+    left:
+      - href: indexpage.qmd
+        text: Home
+      - href: proposal_REV.qmd
+        text: Proposal
+      - href: write-up.qmd
+        text: Write-up
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    code-fold: true

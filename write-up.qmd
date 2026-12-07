@@ -1,0 +1,494 @@
+---
+title: "Modeling victims of reported violent crimes in Los Angeles"
+author: "Joseph Callaway"
+format: html
+execute:
+  message: false
+  warning: false
+  fig-width: 14
+  fig-height: 5
+---
+
+
+## Setup
+
+```{r}
+library(tidyverse)
+library(tidymodels)
+library(patchwork)
+library(gtsummary)
+```
+
+
+# Introduction:
+
+## Research question
+
+Which victim and situation factors (age, sex, descent, area, premise, season, time of day, year) are associated with violent crimes? Side question, which crimes are the most common?
+
+The problem matters because violent crimes are something people tend to want to avoid and analyzing factors of victims, locations and other descriptive factors might reveal why they happen.
+
+Data source is LosAngeles_2020-2024_Crime_data.csv, from Data.gov which it's robots.txt states it is free for public use.
+
+```{r}
+la_raw <- read.csv("data/LosAngeles_2020-2024_Crime_data.csv")
+
+glimpse(la_raw)
+```
+
+
+# Part 0: Cleaning the data, Data prep
+
+ The Data as it stands needs to be cleaned up before I can do any sort of modeling on it. Additionally here is where we are going to drop most of the columns as they will not be relevant to the research question.
+```{r}
+la <- la_raw |>
+  transmute(
+    occ_date = as_date(parse_date_time(str_sub(DATE.OCC, 1, 11), orders = "Y b d")),
+    hour = TIME.OCC %/% 100,
+    area = AREA.NAME,
+    crime_desc = str_to_upper(str_squish(Crm.Cd.Desc)),
+    vict_age = Vict.Age,
+    vict_sex = Vict.Sex,
+    vict_descent = Vict.Descent,
+    premise = (Premis.Desc)
+  )
+
+```
+occ_date was reformatted to something R and more easily accept, hour is converted from int to num to eliminate confusion in R (largely when graphing), AREA.NAME is just renamed to area for easier variable use, I cannot manually confirm if description is manual or not so I have it set to str_to_upper and str_squish for formatting purposes, reformatting vict age sex descent and Premise to use _ as that is what I am used to working with in R.
+
+
+
+Observing any columns that have null data
+```{r}
+la |>
+  summarize(
+    total = n(),
+    bad_age = sum(vict_age < 1 | vict_age > 100, na.rm = TRUE),
+    sex_not_m_or_f = sum(!vict_sex %in% c("M", "F")),
+    missing_date = sum(is.na(occ_date)),
+    missing_area = sum(area == ""),
+    missing_premis = sum(premise == "" | is.na(premise))
+  )
+```
+
+Concerning, best case scenerio here is that they are counting columns with the same problems twice.
+
+```{r }
+la <- la |>
+  filter(vict_age >= 1 & vict_age <= 100) |>
+  filter(vict_sex %in% c("M", "F")) |>
+  filter(!is.na(occ_date) & area != "") |>
+  filter(!is.na(premise) & premise != "")
+
+nrow(la)
+```
+Ok, so only 30% of columns are missing data, not my favorite but still better than what I feared.
+
+
+### Declaring factors
+
+In the following functions we are going to make use of mutate to create serveral categorical variables based on pre-existing data in the set.
+
+
+```{r}
+la <- la |>
+  mutate(
+    year  = year(occ_date),
+    month = month(occ_date),
+    season = case_when(
+      month %in% c(12, 1, 2) ~ "Winter",
+      month %in% 3:5 ~ "Spring",
+      month %in% 6:8 ~ "Summer",
+      TRUE ~ "Fall"))
+```
+
+apparently the date format of R works pretty cleanly when seperating it from months days and years, I intially thought maybe because Date is techically numerical it could be graphed but that wouldn't work as cleanly as I would hope so we are categorizing it as a variable.
+
+```{r}
+la <- la |>
+  mutate(
+    time_of_day = case_when(
+      hour <= 5 ~ "Night (12am-5am)",
+      hour <= 11 ~ "Morning (6am-11am)",
+      hour <= 17 ~ "Afternoon (12pm-5pm)",
+      TRUE ~ "Evening (6pm-11pm)"
+    ))
+    
+```
+
+Self explainatory, just adding time of day.
+
+```{r}    
+la <- la |>
+  mutate(
+    descent_grp = case_when(
+      vict_descent == "H" ~ "Hispanic",
+      vict_descent == "W" ~ "White",
+      vict_descent == "B" ~ "Black",
+      vict_descent %in% c("A", "C", "D", "F", "J", "K", "L", "V", "Z",
+      "P", "U", "G", "S") ~ "Asian/Pacific Islander",
+      vict_descent %in% c("O", "I") ~ "Other",
+      TRUE ~ "Unknown"
+    ))
+```
+
+I was unsure on all the names for all the races to graph here but after a asking an LLM how to cateogrize it they suggested marking several as Asian/Pacific Islander and others as Other. White, Hispanic and Black are the primary races represented after a quick graph.
+
+```{r}
+la <- la |>
+  mutate(
+    
+    crime_group = case_when(
+      str_detect(crime_desc, "IDENTITY|FRAUD|BUNCO|COUNTERFEIT|CREDIT CARD|FORGERY|EMBEZZLE|DEFRAUD") ~ "Fraud/Identity",
+      str_detect(crime_desc, "ASSAULT|BATTERY|ROBBERY|HOMICIDE|MANSLAUGHTER|RAPE|SEX|SODOMY|ORAL COPULATION|LEWD|KIDNAP|CRIMINAL THREATS|INTIMATE PARTNER|CHILD ABUSE|BRANDISH|STALKING|FALSE IMPRISONMENT|TRAFFICKING|SHOTS FIRED") ~ "Violent",
+      str_detect(crime_desc, "THEFT|BURGLARY|STOLEN|VANDALISM|SHOPLIFT|ARSON|TRESPASS|PICKPOCKET|PURSE|BIKE") ~ "Property",
+      TRUE ~ "Other"
+    ))
+```
+
+For the sake of simplsiticty we are categorizing all these types of crimes under 4 categorizes, Fraud/Identity, Violent, Property, and Other for ones that do not fit the category. An issue came up with Identity Theft being filtered out because of it contained the word theft which came up during review, that has since been resolved.
+
+```{r}
+la <- la |>
+  mutate(
+    violent = factor(ifelse(crime_group == "Violent", 1, 0))
+  )
+```
+
+Self explainatory, some are violent some are not. This establshes the response variable for the model.
+
+```{r }
+table(la$crime_group, useNA = "always")
+```
+Showcasing categories of of how many fall into which kinds of groups. It anwsers the side question of which crimes were the most common.
+
+
+
+
+```{r}
+la |>
+  count(crime_group, crime_desc) |>
+  group_by(crime_group) |>
+  slice_max(n, n = 6) |>
+  arrange(crime_group, desc(n))
+  
+```
+
+Observing the most common by category, of which theft of Identity is the most common
+
+
+
+
+Most of the variables here were turned into factors, age isn't a variable that lends itself well to a linear plot so factoring it is the best way to make use of it at this time. 25-34 is to be the baseline age for the model.
+
+```{r}
+la <- la |>
+  mutate(
+    age_group = cut(vict_age,
+        breaks = c(0, 17, 24, 34, 44, 54, 64, Inf),
+            labels = c("1-17", "18-24", "25-34", "35-44","45-54", "55-64", "65+")),
+    age_group = fct_relevel(age_group, "25-34"),
+    vict_sex = factor(vict_sex, levels = c("F", "M")),
+    descent_grp = fct_infreq(descent_grp),
+    area = fct_infreq(area),
+    premise_grp = fct_infreq(fct_lump_n(premise, n = 9,
+                                        other_level = "OTHER PREMISE")),
+    season = factor(season, levels = c("Winter", "Spring", "Summer", "Fall")),
+    time_of_day = factor(time_of_day,
+    levels = c("Evening (6pm-11pm)", "Night (12am-5am)","Morning (6am-11am)", "Afternoon (12pm-5pm)")),
+    year_f = factor(year)
+  )
+
+glimpse(la)
+```
+
+Brief summary of the side question anwser is that Theft is the most common and largely speaking Sex is not a massively helpful predictor when it comes to most of these categories.
+
+# Spliting the data
+
+
+Just like AE11 we are having training and testing data, because of the massive size of the dataset I might need to scale down. I in fact did need to scale it down.
+
+```{r}
+set.seed(385)
+
+la_split   <- initial_split(la, prop = .6)
+train_data <- training(la_split)
+test_data  <- testing(la_split)
+```
+
+# Part 1: Explore
+
+## 1. How often are crimes violent?
+
+```{r}
+train_data |>
+  select(vict_sex, crime_group) |>
+  tbl_summary(by = vict_sex) |>
+  add_overall()
+```
+
+Violent crimes happen seemingly 39% of the time, which seems to prove to be satistically significant. Additionally, I think sex could be a useful predictor simply based on the the fact that there is a significant statistical difference between all of these, espeically Other.
+
+## 2. Age, area, and premise
+
+```{r}
+train_data |>
+  group_by(age_group, vict_sex) |>
+  summarize(pct_violent = mean(violent == "1"), .groups = "drop") |>
+  ggplot(aes(x = age_group, y = pct_violent, color = vict_sex, group = vict_sex)) +
+  geom_point() +
+  geom_line() +
+  labs(x = "Age group", y = "Proportion violent", color = "Sex") +
+  theme_bw()
+```
+Proportion violent is apparently pretty high for 1-17 which is concerning. I think also the reasoning potentially for lower calls for 65+ is them potentially not being familiar with cell phones (my grandma is the same way). Additionally I have realized making 25-35 the baseline does make the graph look somewhat werid but I do not know how to fix it at this time.
+
+
+
+```{r}
+train_data |>
+  group_by(area) |>
+  summarize(pct_violent = mean(violent == "1"), n = n()) |>
+  arrange(desc(pct_violent))
+```
+
+I think location might not be a good fit as while it does appear to vary percent wise, the actual amount commited there seems to be largely uniform across the board and having variables based on area might just convalute the model.
+
+```{r}
+train_data |>
+  group_by(premise_grp) |>
+  summarize(pct_violent = mean(violent == "1"), n = n()) |>
+  arrange(desc(pct_violent))
+```
+
+I expected out in public to be the most common place for violent crimes but I failed to consider Multi_Unit Dwellings which would make sense as well.
+
+
+
+# Part 2: Fitting and interpreting logistic models
+
+
+So an issue has arrisen. The size of my dataset is too large and the predictors I hace choosen have proven too much for the tidy function to render in a timely manner. After some testing this problem, the issue stems from the conf.int = TRUE part of the function. I unfortunely had to consult an LLM for assistance on how to handle this and the anwser was to use a function to make the function run in a more timely manner.
+
+```{r}
+tidy_wald <- function(x, ...) {
+  broom::tidy(x) |>
+    mutate(
+      conf.low  = estimate - 1.96 * std.error,
+      conf.high = estimate + 1.96 * std.error,
+      across(c(estimate, conf.low, conf.high), exp)
+    )
+}
+```
+
+## 3. Model 1: sex only
+
+
+```{r}
+m1_fit <- logistic_reg() |>
+  set_engine("glm", family = "binomial") |>
+  fit(violent ~ vict_sex, data = train_data)
+
+tidy_wald(m1_fit)
+```
+a brief test of the function does prove that it does produce an accurate estiminate of what I am looking for.
+
+
+It would seem the Male sex is determined to be baseline with the estimate being .9236 which suggests that being Male reduces the odds of being a victim by 8%. The interval does not contain a 1 meaning while relatively small, it does seem that victim sex is statistically significant.
+
+## 4. Model 2: victim characteristics
+
+
+
+```{r}
+m2_fit <- logistic_reg() |>
+  set_engine("glm", family = "binomial") |>
+  fit(violent ~ vict_sex + age_group + descent_grp, data = train_data)
+
+tidy_wald(m2_fit)
+
+
+```
+
+
+The two factors added to the model seem to have substationally affected the model. Ages 1-17 is quite large at 3.611 which means being a child opens you up to violent crimes while being an adult seems to have a simliar baseline to Vict_sexM. Additionally it seem descent of white people have lower odds of being victimized compared to the rest of the groups.
+It also seems that vict_sexM increased by by nearly .2 which suggests that race does substationally affect the odds of being a victim.
+
+## 5. Model 3: all factors
+
+```{r}
+m3_fit <- logistic_reg() |>
+  set_engine("glm", family = "binomial") |>
+  fit(violent ~ vict_sex + age_group + descent_grp + premise_grp +
+        season + time_of_day + year_f,
+      data = train_data)
+
+tidy_exp <- function(x, ...) {
+  broom::tidy(x, conf.int = TRUE) |>
+    mutate(across(c(estimate, conf.low, conf.high), exp))
+}
+
+tbl_regression(m3_fit$fit, intercept = TRUE, tidy_fun = tidy_wald) |>
+  modify_column_hide(columns = p.value) |>
+  modify_header(estimate ~ "**Odds ratio**")
+
+
+```
+
+Hispanic is the baseline (likely due to the history of California itself being tied to Mexican history), White has 60% lower odds of being victimized and Black has a 10% higher odds to Hispanics of being victimized. Premises use Single Family Dweling as a baseline , with Streets and Multi-unit Dwelling being 30-40% higher while the Sidewalk seems to have the highest with 600% likilhood. Time of day has Evening be baseline and has morning and afternoon  be around the 20% lower odds range while night is surprisingly statistically slightly less likely with it more happening in the evenings. It would seem that none of the variables here have a confidence interval that passes 1 making them all in some way stastically significant.
+
+
+
+
+
+## 6. Does the effect of age depend on sex?
+
+```{r}
+sex_colors <- c("F" = "#CC79A7", "M" = "#009E73")
+
+age_main_fit <- logistic_reg() |>
+  set_engine("glm", family = "binomial") |>
+  fit(violent ~ age_group + vict_sex, data = train_data)
+
+age_int_fit <- logistic_reg() |>
+  set_engine("glm", family = "binomial") |>
+  fit(violent ~ age_group * vict_sex, data = train_data)
+
+age_main_pred <- augment(age_main_fit, new_data = test_data)
+age_int_pred  <- augment(age_int_fit,  new_data = test_data)
+
+p_main <- ggplot(age_main_pred,
+                 aes(x = age_group, y = .pred_1, color = vict_sex, group = vict_sex)) +
+  geom_line(linewidth = 1.5) +
+  scale_color_manual(values = sex_colors) +
+  labs(title = "Main effects", x = "Age group",
+       y = "Predicted probability violent", color = NULL)
+
+p_int <- ggplot(age_int_pred,
+                aes(x = age_group, y = .pred_1, color = vict_sex, group = vict_sex)) +
+  geom_line(linewidth = 1.5) +
+  scale_color_manual(values = sex_colors) +
+  labs(title = "Interaction effects", x = "Age group",
+       y = "Predicted probability violent", color = NULL)
+
+p_main /
+  p_int +
+  plot_layout(guides = "collect") & theme(legend.position = "bottom")
+```
+
+In the mains plot the two lines are nearly identical to one another but in the interaction plot, it seems that ages >17 men have higher odds of being a victim of violence While in the interaction plot, it seems that women have higher odds to be victims as they get older. This suggests that age by itself is a little helpful, but age adds an additional layer to predicting odds.
+
+```{r}
+m4_fit <- logistic_reg() |>
+  set_engine("glm", family = "binomial") |>
+  fit(violent ~ age_group * vict_sex + descent_grp + premise_grp +
+        season + time_of_day + year_f,
+      data = train_data)
+
+tbl_merge(
+  tbls = list(
+    tbl_regression(m3_fit$fit, intercept = TRUE, tidy_fun = tidy_wald),
+    tbl_regression(m4_fit$fit, intercept = TRUE, tidy_fun = tidy_wald)),
+  tab_spanner = c("**Main effects**", "**Interaction**")
+) |>
+  modify_column_hide(columns = starts_with("p.value"))
+```
+
+
+Sex by itself doesn't seem to be as useful but Sex * Age seems to reveal a lot more varivance according to both the graph and this table.
+
+# Part 3: Predict and evaluate
+
+## 7. Predicted probabilities
+
+
+
+```{r}
+cutoff <- mean(train_data$violent == "1")
+cutoff
+
+m3_pred <- augment(m3_fit, new_data = test_data) |>
+  select(violent, .pred_0, .pred_1)
+
+m3_pred |>
+  ggplot(aes(x = .pred_1, fill = violent)) +
+  geom_density(alpha = 0.5) +
+  geom_vline(xintercept = c(.5, cutoff), linetype = "dashed") +
+  labs(x = "Predicted probability of a violent crime", y = "Density",
+       fill = "Violent")
+```
+
+
+The majority of predicted probabilities fall between .2 and .6. .5 is a sensible cutoff as most of the crimes fall below the .5 mark.
+
+
+
+## 8. Classify and evaluate
+
+```{r}
+m3_pred <- m3_pred |>
+  mutate(.pred_class = factor(if_else(.pred_1 > cutoff, "1", "0"),levels = c("0", "1")))
+
+table(predicted = m3_pred$.pred_class, truth = m3_pred$violent)
+```
+
+```{r}
+m3_pred |> accuracy(truth = violent, estimate = .pred_class)
+m3_pred |> sens(truth = violent, estimate = .pred_class, event_level = "second")
+m3_pred |> spec(truth = violent, estimate = .pred_class, event_level = "second")
+```
+Currently not hyper accurate but proves itself better than random guessing...
+
+
+
+
+```{r}
+max(mean(test_data$violent == "1"), mean(test_data$violent == "0"))
+```
+
+
+
+## 9. Comparing the models
+
+Evaluate all four models on the test set with the same cutoff. Comparing them shows which groups of factors add predictive value.
+
+```{r}
+eval_model <- function(fit, data, cutoff, name) {
+  pred <- augment(fit, new_data = data) |>
+    mutate(.pred_class = factor(if_else(.pred_1 > cutoff, "1", "0"),
+                                levels = c("0", "1")))
+  tibble(
+    model = name,
+    accuracy = accuracy(pred, truth = violent, estimate = .pred_class)$.estimate,
+    sens = sens(pred, truth = violent, estimate = .pred_class,event_level = "second")$.estimate,
+    spec = spec(pred, truth = violent, estimate = .pred_class,event_level =  "second")$.estimate,
+    roc_auc = roc_auc(pred, truth = violent, .pred_1,event_level = "second")$.estimate)
+}
+
+bind_rows(
+  eval_model(m1_fit, test_data, cutoff, "1: sex only"),
+  eval_model(m2_fit, test_data, cutoff, "2: sex + age + descent"),
+  eval_model(m3_fit, test_data, cutoff, "3: all factors"),
+  eval_model(m4_fit, test_data, cutoff, "4: all + age*sex"))
+```
+All of the factors proved to improve the model with age*sex being the one that had the most minimial improvement. 
+
+all + age*sex seems to have narrowly achieved the highest roc_auc of .7238418 with being .0004 higher than all factors. sex+ age + descent presented a verison with the biggest chance in accuracy and roc_auc which takes model 1 from being little better than random guessing to a more useful model. As stated in prior assignments, there could be other factors that I am forgetting about/neglecting but the fact that it is proving itself to be higher than .5 is proof of an at least acceptable model.
+
+
+
+# Part 5: Reflection
+
+Conclusion: I found that each factor that I observed helped improve the model I was creating, It certainly wasn't a perfect model but In conclusion Age * Sex had unexpected yet interesting results, Race had a big effect as well, and other factors such as time and location did help the model as well.
+
+My recommendations: For other people attempting similar research I would recommend slicing off 2024, there seemingly were less crimes there which I cannot identify a cause. years 2020-2023 are more uniform.
+
+Limitations: One of the major limitations of this set is that is only covers crimes from are certain range, and also only shows reported crimes, this is only crimes that can be observed with complete certainty, there is nothing to say that there could be thousands more that could change my conclusions here. This analysis is limited to the Los Angeles area so for other cities which have different conditions, populations and to some degree cultures this model is limited to this one city.
+
+
+Ethics and Privacy: There is some concern over the use of this set. despite robot.txt allowing me access to it it has personally indentifable information of the victims, those being race, gender, and age which does put into question that file however that question lies more with the publishers of the set rather than me who is using it.
+
+Final notes:
+
+I would still need population data in order to truthfully determine risk but I have determined major predictors of victimization. I cateogized descent groups based on majority which could have also affected results of the model. 

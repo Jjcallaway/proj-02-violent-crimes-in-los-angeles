@@ -1,0 +1,35 @@
+---
+title: "Victims of Reported Crime in Los Angeles"
+subtitle: "Project 02"
+author: "Joseph Callaway"
+format: html
+---
+
+## About this project
+
+This project asks which victim and situation factors (age, sex, descent, area, premise, season, and time of day) are predictors of them being victims of violent crimes. A side question that is anwsered it which crimes are common to Los Angeles.
+
+
+
+## Pages
+
+- [**Proposal**](Proposal_REV.qmd): the problem statement, research question, data sources, and planned methods.
+
+This is the revised verison which better fits the build of logistic regression which my previous one did not.
+
+PDF version here for page tallying: [PDF](write-up.pdf)
+
+- [**Write-up**](write-up.qmd): data cleaning, logistic models for violent crime, linear models for counts, suggestions for simliar people looking for anwsers ethics and limitations.
+(note that is is more rougher in terms of writing as it was effectively a notebook data anaylsis that walked through my thoughts and shows my code etc)
+
+## Data
+
+The Los Angeles crime data (2020-2024) comes from [data.gov](https://catalog.data.gov/dataset/crime-data-from-2020-to-present). The CSV files are not included in the repository because they are too large, and they are excluded with `.gitignore`.
+
+## Key findings
+
+The primary factors were Sex, age, and descent, however premise, season, and time of day all proved to be predictive factors.
+
+## AI use
+
+LLM use is disclosed on a given portions in which I could not find anwsers on my own. (basically only a few times)
